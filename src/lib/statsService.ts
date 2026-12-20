@@ -1,4 +1,5 @@
 import {
+  getCurrentTftSet,
   getLatestDdragonVersion,
   getLatestRankedMatchId,
   getLatestTftMatchId,
@@ -29,7 +30,7 @@ export function lolStatsCacheKey(puuid: string, region: string, start = 0) {
 // Bumped whenever the response shape grows, so stale bodies cached under the
 // previous key (e.g. without profile icons) aren't served until they expire.
 export function tftStatsCacheKey(puuid: string, region: string, start = 0) {
-  return `tft-stats-cache:v5:${puuid}:${region}:${start}`;
+  return `tft-stats-cache:v6:${puuid}:${region}:${start}`;
 }
 
 type LolProfile = {
@@ -62,15 +63,23 @@ export async function checkLolPlayer(puuid: string, region: string) {
 }
 
 export async function checkTftPlayer(puuid: string, region: string) {
-  const [latestMatchId, ranked, summoner, ddragonVersion] = await Promise.all([
+  const [latestMatchId, ranked, summoner, ddragonVersion, currentSet] = await Promise.all([
     getLatestTftMatchId(puuid, region),
     getTftRankedEntries(puuid, region),
     getTftSummonerProfile(puuid, region),
     getLatestDdragonVersion(),
+    // A new set changes the stats even for someone who hasn't played since.
+    getCurrentTftSet(),
   ]);
   const profile: TftProfile = { ranked, summoner };
   return {
-    signature: JSON.stringify([latestMatchId, ranked, summoner.profileIconId, ddragonVersion]),
+    signature: JSON.stringify([
+      latestMatchId,
+      ranked,
+      summoner.profileIconId,
+      ddragonVersion,
+      currentSet,
+    ]),
     profile,
   };
 }

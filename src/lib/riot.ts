@@ -409,13 +409,12 @@ type TftAssets = {
   items: Record<string, TftAssetEntry>;
   traits: Record<string, TftAssetEntry>;
   companions: Record<string, string | null>;
-  // Highest set number Community Dragon knows about, used to filter out
-  // matches from a previous set (Riot's match history keeps last season's
-  // ranked games around after a new set launches).
+  // The live set, used to filter out matches from a previous one (Riot's match
+  // history keeps last season's ranked games around after a new set launches).
   currentSet: number;
 };
 
-const TFT_ASSETS_CACHE_KEY = "tft-assets:v2";
+const TFT_ASSETS_CACHE_KEY = "tft-assets:v3";
 const TFT_ASSETS_TTL_SECONDS = 12 * 60 * 60;
 
 function cdragonGameAssetUrl(path: string | null | undefined): string | null {
@@ -432,10 +431,50 @@ function cdragonCompanionIconUrl(loadoutsIcon: string | null | undefined): strin
     .toLowerCase()}`;
 }
 
-/** Community Dragon rather than Data Dragon: Data Dragon leaves out summoned
- * units (Krug, Sentinel...), so they'd render without an icon and count as 0
- * gold in the board value MetaTFT shows. */
+type DdragonTftEntry = {
+  id: string;
+  name: string;
+  cost?: number;
+  image: { full: string; icon?: string };
+};
+
+async function fetchDdragonTft(version: string, type: "champion" | "trait" | "item") {
+  const res = await fetch(
+    `https://ddragon.leagueoflegends.com/cdn/${version}/data/en_US/tft-${type}.json`,
+    { cache: "no-store" }
+  );
+  const body = (await res.json()) as { data: Record<string, DdragonTftEntry> };
+  return Object.values(body.data).map((entry) => ({
+    id: entry.id.split("/").pop()!,
+    name: entry.name,
+    cost: entry.cost,
+    icon: `https://ddragon.leagueoflegends.com/cdn/${version}/img/tft-${type}/${
+      entry.image.icon ?? entry.image.full
+    }`,
+  }));
+}
+
+/** The set most champion ids are numbered after (e.g. "DA_19_Ahri" -> 19). */
+function setNumberOf(championIds: string[]): number {
+  const counts = new Map<number, number>();
+  for (const id of championIds) {
+    const set = Number(id.match(/\d+/)?.[0]);
+    if (set) counts.set(set, (counts.get(set) ?? 0) + 1);
+  }
+  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0;
+}
+
+/** Community Dragon first: Data Dragon leaves out summoned units (Krug,
+ * Sentinel...), so they'd render without an icon and count as 0 gold in the
+ * board value MetaTFT shows. But Community Dragon can lag weeks behind a new
+ * set, so Data Dragon says which set is live and fills in what's missing. */
 async function buildTftAssets(): Promise<TftAssets> {
+  const version = await getLatestDdragonVersion();
+  const [champions, traits, items] = await Promise.all([
+    fetchDdragonTft(version, "champion"),
+    fetchDdragonTft(version, "trait"),
+    fetchDdragonTft(version, "item"),
+  ]);
   const [tftRes, companionsRes] = await Promise.all([
     fetch("https://raw.communitydragon.org/latest/cdragon/tft/en_us.json", { cache: "no-store" }),
     fetch(
@@ -464,7 +503,10 @@ async function buildTftAssets(): Promise<TftAssets> {
     loadoutsIcon: string;
   }>;
 
-  const currentSet = Math.max(...Object.keys(tft.sets).map(Number));
+  const currentSet = Math.max(
+    setNumberOf(champions.map((c) => c.id)),
+    ...Object.keys(tft.sets).map(Number)
+  );
   const assets: TftAssets = {
     champions: {},
     items: {},
@@ -487,6 +529,11 @@ async function buildTftAssets(): Promise<TftAssets> {
       assets.traits[t.apiName] = { name: t.name, icon: cdragonGameAssetUrl(t.icon) };
     }
   }
+  for (const c of champions) {
+    assets.champions[c.id] ??= { name: c.name, cost: c.cost, icon: c.icon };
+  }
+  for (const t of traits) assets.traits[t.id] ??= { name: t.name, icon: t.icon };
+  for (const i of items) assets.items[i.id] ??= { name: i.name, icon: i.icon };
   for (const c of companions) {
     assets.companions[c.contentId] = cdragonCompanionIconUrl(c.loadoutsIcon);
   }
